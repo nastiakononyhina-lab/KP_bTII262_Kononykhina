@@ -1,0 +1,13 @@
+# Visual Studio
+.vs/
+Debug/
+Release/
+x64/
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.vcxproj.user
+
+# Результат работы программы
+archive.txt
