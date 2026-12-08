@@ -73,16 +73,81 @@ typedef struct {
     int periods;    /* сформировано архивных периодов */
 } Stats;
 
+/* ===== Объявления функций (прототипы) ===== */
+
+/* Время события в минутах от начала суток */
+int to_minutes(const Event *pevent);
+
+/* Разбор строки сообщения в запись (TRUE - верно, FALSE - ошибка формата) */
+bool_t read_event(const char *pline, Event *pevent);
+
 /* ===== Главная функция ===== */
 
 /*
  * Проверочная главная функция этапа (в конце проекта будет заменена на меню).
  */
 int main(void) {
+    Event event;            /* прочитанная запись */
+    int i;                  /* номер тестовой строки */
+    const char *tests[3] = { "10:05 1 70 55", "25:10 1 2 3", "abc" };
 
 #ifdef _WIN32
     system("chcp 65001 > nul");     /* русский текст в консоли Windows (UTF-8) */
 #endif
-    printf("Программа формирует архив событий кэш-сервера (вариант 29).\n");
+
+    for (i = 0; i < 3; i++) {
+        if (read_event(tests[i], &event)) {
+            printf("Верно: ");
+            printf("%02d:%02d узел %d, hits %d, misses %d\n", event.h, event.m, event.node, event.hits, event.misses);
+        } else {
+            printf("Ошибка формата: %s\n", tests[i]);
+        }
+    }
     return 0;
+}
+
+/* ===== Определения функций ===== */
+
+/*
+ * Переводит время события в минуты от начала суток.
+ * pevent - указатель на событие.
+ * Алгоритм: час умножается на 60 и прибавляется минута.
+ * Возвращает число минут.
+ */
+int to_minutes(const Event *pevent) {
+    return pevent->h * MINUTES_IN_HOUR + pevent->m;
+}
+
+/*
+ * Разбирает строку сообщения и проверяет значения полей.
+ * pline - строка вида «час:минута node hits misses»,
+ * pevent - указатель на запись, которую нужно заполнить.
+ * Алгоритм: sscanf выделяет пять чисел и лишний символ (он выявляет мусор
+ * в конце строки); затем проверяются число значений и диапазоны полей.
+ * Возвращает TRUE, если сообщение верно, иначе FALSE (запись не меняется).
+ */
+bool_t read_event(const char *pline, Event *pevent) {
+    int h, m;               /* час и минута */
+    int node;               /* номер узла */
+    int hits, misses;       /* попадания и промахи */
+    int n;                  /* число прочитанных значений */
+    char extra;             /* лишний символ в конце строки */
+
+    n = sscanf(pline, "%d:%d %d %d %d %c", &h, &m, &node, &hits, &misses, &extra);
+    if (n != EVENT_FIELDS) {
+        return FALSE;
+    }
+    if (h < 0 || h > LAST_HOUR || m < 0 || m > LAST_MINUTE) {
+        return FALSE;
+    }
+    if (node < MIN_NODE || hits < 0 || misses < 0) {
+        return FALSE;
+    }
+
+    pevent->h = h;
+    pevent->m = m;
+    pevent->node = node;
+    pevent->hits = hits;
+    pevent->misses = misses;
+    return TRUE;
 }
