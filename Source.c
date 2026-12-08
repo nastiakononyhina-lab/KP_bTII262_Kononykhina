@@ -86,6 +86,8 @@ int time_span(const Event buf[], int count);
 bool_t add_event(Event buf[], int *pcount, int max_count, Event event);
 /* Проверка регламента: REASON_NONE или набор флагов REASON_TIME и REASON_FILL */
 int should_archive(const Event buf[], int count);
+/* Копирование записей без дубликатов, возвращает их число */
+int filter_duplicates(const Event src[], int count, Event dst[]);
 
 
 /* ===== Главная функция ===== */
@@ -96,36 +98,28 @@ int should_archive(const Event buf[], int count);
  */
 int main(void) {
     Event buf[MAX_EVENTS];  /* буфер */
+    Event clean[MAX_EVENTS];/* записи без дубликатов */
     Event event;            /* прочитанная запись */
     int count = 0;          /* число записей в буфере */
-    int i;                  /* номер тестовой строки */
-    int reason;             /* результат проверки регламента */
-    const char *tests[3] = { "10:05 1 70 55", "10:30 2 80 40", "11:10 3 60 20" };
+    int unique;             /* число записей без дубликатов */
+    int i;                  /* номер записи */
+    const char *tests[4] = { "10:05 1 70 55", "10:11 2 81 61",
+                             "10:18 1 70 55", "10:25 3 63 48" };
 
 #ifdef _WIN32
     system("chcp 65001 > nul");     /* русский текст в консоли Windows (UTF-8) */
 #endif
 
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < 4; i++) {
         read_event(tests[i], &event);
         add_event(buf, &count, MAX_EVENTS, event);
-        reason = should_archive(buf, count);
-        printf("Записей: %d, Δt = %d мин, регламент: %d\n",
-               count, time_span(buf, count), reason);
+    }
+    unique = filter_duplicates(buf, count, clean);
+    printf("Было записей: %d, осталось: %d\n", count, unique);
+    for (i = 0; i < unique; i++) {
+        printf("%02d:%02d узел %d, hits %d, misses %d\n", clean[i].h, clean[i].m, clean[i].node, clean[i].hits, clean[i].misses);
     }
     return 0;
-}
-
-/* ===== Определения функций ===== */
-
-/*
- * Переводит время события в минуты от начала суток.
- * pevent - указатель на событие.
- * Алгоритм: час умножается на 60 и прибавляется минута.
- * Возвращает число минут.
- */
-int to_minutes(const Event *pevent) {
-    return pevent->h * MINUTES_IN_HOUR + pevent->m;
 }
 
 /*
@@ -160,6 +154,14 @@ bool_t read_event(const char *pline, Event *pevent) {
     pevent->hits = hits;
     pevent->misses = misses;
     return TRUE;
+}
+/*
+ * Переводит время события в минуты от начала суток.
+ * pevent - указатель на событие.
+ * Возвращает число минут.
+ */
+int to_minutes(const Event *pevent) {
+    return pevent->h * MINUTES_IN_HOUR + pevent->m;
 }
 
 
@@ -229,4 +231,32 @@ int should_archive(const Event buf[], int count) {
         reason = reason | REASON_FILL;
     }
     return reason;
+}
+
+/*
+ * Копирует записи без дубликатов (совпадают node, hits и misses).
+ * src - исходные записи, count - их число, dst - массив для результата.
+ * Алгоритм: каждая запись src сравнивается с уже скопированными записями dst;
+ * если такой записи нет, она копируется. Остаётся запись, пришедшая раньше.
+ * Возвращает число записей в dst. Исходный массив не меняется.
+ */
+int filter_duplicates(const Event src[], int count, Event dst[]) {
+    int i, j;               /* номера записей в src и в dst */
+    int n = 0;              /* число записей в dst */
+    bool_t found;           /* TRUE, если такая запись уже есть в dst */
+
+    for (i = 0; i < count; i++) {
+        found = FALSE;
+        for (j = 0; j < n && !found; j++) {
+            if (src[i].node == dst[j].node && src[i].hits == dst[j].hits &&
+                src[i].misses == dst[j].misses) {
+                found = TRUE;
+            }
+        }
+        if (!found) {
+            dst[n] = src[i];
+            n++;
+        }
+    }
+    return n;
 }
