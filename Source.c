@@ -80,28 +80,38 @@ int to_minutes(const Event *pevent);
 
 /* Разбор строки сообщения в запись (TRUE - верно, FALSE - ошибка формата) */
 bool_t read_event(const char *pline, Event *pevent);
+/* Разница между самой поздней и самой ранней записью буфера, мин */
+int time_span(const Event buf[], int count);
+/* Добавление записи в буфер (TRUE - добавлено, FALSE - буфер полон) */
+bool_t add_event(Event buf[], int *pcount, int max_count, Event event);
+/* Проверка регламента: REASON_NONE или набор флагов REASON_TIME и REASON_FILL */
+int should_archive(const Event buf[], int count);
+
 
 /* ===== Главная функция ===== */
+
 
 /*
  * Проверочная главная функция этапа (в конце проекта будет заменена на меню).
  */
 int main(void) {
+    Event buf[MAX_EVENTS];  /* буфер */
     Event event;            /* прочитанная запись */
+    int count = 0;          /* число записей в буфере */
     int i;                  /* номер тестовой строки */
-    const char *tests[3] = { "10:05 1 70 55", "25:10 1 2 3", "abc" };
+    int reason;             /* результат проверки регламента */
+    const char *tests[3] = { "10:05 1 70 55", "10:30 2 80 40", "11:10 3 60 20" };
 
 #ifdef _WIN32
     system("chcp 65001 > nul");     /* русский текст в консоли Windows (UTF-8) */
 #endif
 
     for (i = 0; i < 3; i++) {
-        if (read_event(tests[i], &event)) {
-            printf("Верно: ");
-            printf("%02d:%02d узел %d, hits %d, misses %d\n", event.h, event.m, event.node, event.hits, event.misses);
-        } else {
-            printf("Ошибка формата: %s\n", tests[i]);
-        }
+        read_event(tests[i], &event);
+        add_event(buf, &count, MAX_EVENTS, event);
+        reason = should_archive(buf, count);
+        printf("Записей: %d, Δt = %d мин, регламент: %d\n",
+               count, time_span(buf, count), reason);
     }
     return 0;
 }
@@ -150,4 +160,73 @@ bool_t read_event(const char *pline, Event *pevent) {
     pevent->hits = hits;
     pevent->misses = misses;
     return TRUE;
+}
+
+
+/*
+ * Находит разницу между самым поздним и самым ранним временем записей буфера.
+ * buf - буфер записей, count - число записей в нём.
+ * Алгоритм: в цикле по записям обновляются самое раннее и самое позднее время.
+ * Возвращает разницу в минутах (0, если записей нет).
+ */
+int time_span(const Event buf[], int count) {
+    int i;                  /* номер записи */
+    int current;            /* время текущей записи, мин */
+    int earliest, latest;   /* самое раннее и самое позднее время, мин */
+
+    if (count <= 0) {
+        return 0;
+    }
+    earliest = to_minutes(&buf[0]);
+    latest = earliest;
+    for (i = 1; i < count; i++) {
+        current = to_minutes(&buf[i]);
+        if (current < earliest) {
+            earliest = current;
+        }
+        if (current > latest) {
+            latest = current;
+        }
+    }
+    return latest - earliest;
+}
+
+/*
+ * Добавляет событие в конец буфера.
+ * buf - буфер, pcount - указатель на число записей, max_count - размер буфера,
+ * event - добавляемая запись.
+ * Алгоритм: если буфер полон, запись не добавляется (контроль границ массива).
+ * Возвращает TRUE, если запись добавлена, и FALSE, если буфер полон.
+ * Побочный эффект: увеличивает *pcount на 1.
+ */
+bool_t add_event(Event buf[], int *pcount, int max_count, Event event) {
+    if (*pcount >= max_count) {
+        return FALSE;
+    }
+    buf[*pcount] = event;
+    (*pcount)++;
+    return TRUE;
+}
+
+/*
+ * Проверяет регламент: прошло ли 60 минут ИЛИ заполнен ли буфер на 90 %.
+ * buf - буфер, count - число записей в нём.
+ * Алгоритм: время сравнивается с порогом; заполнение сравнивается целыми
+ * числами (count * 100 и MAX_EVENTS * 90), чтобы не использовать дробные.
+ * Возвращает REASON_NONE, если архивировать рано, иначе набор флагов:
+ * REASON_TIME - сработало время, REASON_FILL - сработало заполнение.
+ */
+int should_archive(const Event buf[], int count) {
+    int reason = REASON_NONE;   /* результат проверки */
+
+    if (count <= 0) {
+        return REASON_NONE;
+    }
+    if (time_span(buf, count) >= ARCHIVE_MINUTES) {
+        reason = reason | REASON_TIME;
+    }
+    if (count * PERCENT_100 >= MAX_EVENTS * FILL_PERCENT) {
+        reason = reason | REASON_FILL;
+    }
+    return reason;
 }
