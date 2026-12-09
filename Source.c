@@ -88,6 +88,10 @@ bool_t add_event(Event buf[], int *pcount, int max_count, Event event);
 int should_archive(const Event buf[], int count);
 /* Копирование записей без дубликатов, возвращает их число */
 int filter_duplicates(const Event src[], int count, Event dst[]);
+/* Индекс записи с максимальным hits (NOT_FOUND, если записей нет) */
+int find_max_hits(const Event arr[], int count);
+/* Функция сравнения для qsort: по времени по возрастанию */
+int compare_by_time(const void *pa, const void *pb);
 
 
 /* ===== Главная функция ===== */
@@ -98,26 +102,29 @@ int filter_duplicates(const Event src[], int count, Event dst[]);
  */
 int main(void) {
     Event buf[MAX_EVENTS];  /* буфер */
-    Event clean[MAX_EVENTS];/* записи без дубликатов */
     Event event;            /* прочитанная запись */
     int count = 0;          /* число записей в буфере */
-    int unique;             /* число записей без дубликатов */
+    int best;               /* номер записи с максимальным hits */
     int i;                  /* номер записи */
-    const char *tests[4] = { "10:05 1 70 55", "10:11 2 81 61",
-                             "10:18 1 70 55", "10:25 3 63 48" };
+    const char *tests[5] = { "10:05 1 70 55", "10:11 2 81 61", "10:25 3 63 48",
+                             "10:09 4 90 12", "10:52 5 77 20" };
 
 #ifdef _WIN32
     system("chcp 65001 > nul");     /* русский текст в консоли Windows (UTF-8) */
 #endif
 
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < 5; i++) {
         read_event(tests[i], &event);
         add_event(buf, &count, MAX_EVENTS, event);
     }
-    unique = filter_duplicates(buf, count, clean);
-    printf("Было записей: %d, осталось: %d\n", count, unique);
-    for (i = 0; i < unique; i++) {
-        printf("%02d:%02d узел %d, hits %d, misses %d\n", clean[i].h, clean[i].m, clean[i].node, clean[i].hits, clean[i].misses);
+    best = find_max_hits(buf, count);
+    printf("Максимальный hits: ");
+    printf("%02d:%02d узел %d, hits %d, misses %d\n", buf[best].h, buf[best].m, buf[best].node, buf[best].hits, buf[best].misses);
+
+    qsort(buf, count, sizeof(Event), compare_by_time);
+    printf("После сортировки по времени:\n");
+    for (i = 0; i < count; i++) {
+        printf("%02d:%02d узел %d, hits %d, misses %d\n", buf[i].h, buf[i].m, buf[i].node, buf[i].hits, buf[i].misses);
     }
     return 0;
 }
@@ -259,4 +266,37 @@ int filter_duplicates(const Event src[], int count, Event dst[]) {
         }
     }
     return n;
+}
+
+/*
+ * Ищет запись с максимальным значением hits (линейный поиск).
+ * arr - массив записей, count - их число.
+ * Алгоритм: в цикле запоминается номер лучшей записи; новая запись становится
+ * лучшей только при строго большем hits, поэтому из равных остаётся первая.
+ * Возвращает номер записи или NOT_FOUND, если записей нет.
+ */
+int find_max_hits(const Event arr[], int count) {
+    int i;                  /* номер записи */
+    int best = NOT_FOUND;   /* номер лучшей записи */
+
+    for (i = 0; i < count; i++) {
+        if (best == NOT_FOUND || arr[i].hits > arr[best].hits) {
+            best = i;
+        }
+    }
+    return best;
+}
+
+/*
+ * Функция сравнения для qsort: сравнивает записи по времени.
+ * pa, pb - указатели на две записи типа Event.
+ * Алгоритм: вычисляется время обеих записей в минутах, возвращается разность.
+ * Возвращает число меньше нуля, если первая запись раньше, больше нуля, если
+ * позже, и 0, если время одинаково.
+ */
+int compare_by_time(const void *pa, const void *pb) {
+    const Event *pfirst = (const Event *)pa;    /* первая запись */
+    const Event *psecond = (const Event *)pb;   /* вторая запись */
+
+    return to_minutes(pfirst) - to_minutes(psecond);
 }
