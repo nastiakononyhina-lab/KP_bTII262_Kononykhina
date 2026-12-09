@@ -92,6 +92,11 @@ int filter_duplicates(const Event src[], int count, Event dst[]);
 int find_max_hits(const Event arr[], int count);
 /* Функция сравнения для qsort: по времени по возрастанию */
 int compare_by_time(const void *pa, const void *pb);
+/* Запись одного периода в архивный файл (TRUE - успех, FALSE - ошибка файла) */
+bool_t write_archive(const char *pname, const Event arr[], int count, int period_no);
+/* Дубликаты, поиск максимума, сортировка и запись; возвращает число записей */
+int archive_buffer(const Event buf[], int count, const char *pname,
+                   int period_no, Event *pmax_event);
 
 
 /* ===== Главная функция ===== */
@@ -103,11 +108,12 @@ int compare_by_time(const void *pa, const void *pb);
 int main(void) {
     Event buf[MAX_EVENTS];  /* буфер */
     Event event;            /* прочитанная запись */
+    Event best;             /* запись с максимальным hits */
     int count = 0;          /* число записей в буфере */
-    int best;               /* номер записи с максимальным hits */
     int i;                  /* номер записи */
-    const char *tests[5] = { "10:05 1 70 55", "10:11 2 81 61", "10:25 3 63 48",
-                             "10:09 4 90 12", "10:52 5 77 20" };
+    int result;             /* результат архивации */
+    const char *tests[5] = { "10:05 1 70 55", "10:11 2 81 61", "10:18 1 70 55",
+                             "10:09 4 90 12", "10:25 3 63 48" };
 
 #ifdef _WIN32
     system("chcp 65001 > nul");     /* русский текст в консоли Windows (UTF-8) */
@@ -117,14 +123,13 @@ int main(void) {
         read_event(tests[i], &event);
         add_event(buf, &count, MAX_EVENTS, event);
     }
-    best = find_max_hits(buf, count);
-    printf("Максимальный hits: ");
-    printf("%02d:%02d узел %d, hits %d, misses %d\n", buf[best].h, buf[best].m, buf[best].node, buf[best].hits, buf[best].misses);
-
-    qsort(buf, count, sizeof(Event), compare_by_time);
-    printf("После сортировки по времени:\n");
-    for (i = 0; i < count; i++) {
-        printf("%02d:%02d узел %d, hits %d, misses %d\n", buf[i].h, buf[i].m, buf[i].node, buf[i].hits, buf[i].misses);
+    result = archive_buffer(buf, count, ARCHIVE_FILE, FIRST_PERIOD, &best);
+    if (result == FILE_ERROR) {
+        printf("Ошибка записи файла\n");
+    } else {
+        printf("Записано в архив: %d из %d\n", result, count);
+        printf("Максимальный hits: ");
+        printf("%02d:%02d узел %d, hits %d, misses %d\n", best.h, best.m, best.node, best.hits, best.misses);
     }
     return 0;
 }
@@ -299,4 +304,58 @@ int compare_by_time(const void *pa, const void *pb) {
     const Event *psecond = (const Event *)pb;   /* вторая запись */
 
     return to_minutes(pfirst) - to_minutes(psecond);
+}
+
+/*
+ * Записывает записи одного периода в архивный файл.
+ * pname - имя файла, arr - записи, count - их число, period_no - номер периода.
+ * Алгоритм: для первого периода файл создаётся заново, для остальных
+ * дополняется; затем пишутся заголовок периода и по строке на каждую запись.
+ * Возвращает TRUE при успехе и FALSE, если файл открыть не удалось.
+ * Побочный эффект: изменяет файл на диске.
+ */
+bool_t write_archive(const char *pname, const Event arr[], int count, int period_no) {
+    FILE *pfile;            /* архивный файл */
+    int i;                  /* номер записи */
+
+    pfile = fopen(pname, period_no == FIRST_PERIOD ? "w" : "a");
+    if (pfile == NULL) {
+        return FALSE;
+    }
+    fprintf(pfile, "# Период %d\n", period_no);
+    for (i = 0; i < count; i++) {
+        fprintf(pfile, "%02d:%02d %d %d %d\n", arr[i].h, arr[i].m,
+                arr[i].node, arr[i].hits, arr[i].misses);
+    }
+    fclose(pfile);
+    return TRUE;
+}
+
+/*
+ * Обрабатывает буфер: удаляет дубликаты, ищет запись с максимальным hits,
+ * сортирует по времени и записывает в архив. Исходный буфер не меняется.
+ * buf - буфер, count - число записей, pname - имя архива,
+ * period_no - номер периода, pmax_event - сюда записывается запись с max hits.
+ * Алгоритм: дубликаты удаляются во вспомогательный массив, затем поиск,
+ * сортировка qsort и запись архива.
+ * Возвращает число записанных записей, 0 - если буфер пуст,
+ * FILE_ERROR - если файл записать не удалось. На экран ничего не выводит.
+ */
+int archive_buffer(const Event buf[], int count, const char *pname,
+                   int period_no, Event *pmax_event) {
+    Event clean[MAX_EVENTS];    /* записи без дубликатов */
+    int unique;                 /* число записей в clean */
+    int best;                   /* номер записи с максимальным hits */
+
+    if (count <= 0) {
+        return 0;
+    }
+    unique = filter_duplicates(buf, count, clean);
+    best = find_max_hits(clean, unique);
+    *pmax_event = clean[best];
+    qsort(clean, unique, sizeof(Event), compare_by_time);
+    if (!write_archive(pname, clean, unique, period_no)) {
+        return FILE_ERROR;
+    }
+    return unique;
 }
