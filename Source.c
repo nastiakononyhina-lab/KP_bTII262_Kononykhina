@@ -98,6 +98,12 @@ bool_t write_archive(const char *pname, const Event arr[], int count, int period
 int archive_buffer(const Event buf[], int count, const char *pname,
                    int period_no, Event *pmax_event);
 
+void finish_period(Event buf[], int *pcount, const char *pname,
+                   Stats *pstats, int reason);
+/* Вывод итоговых счётчиков */
+void print_stats(const Stats *pstats);
+/* Вывод архивного файла, возвращает число строк (FILE_ERROR, если файла нет) */
+int print_archive(const char *pname);
 
 /* ===== Главная функция ===== */
 
@@ -108,10 +114,9 @@ int archive_buffer(const Event buf[], int count, const char *pname,
 int main(void) {
     Event buf[MAX_EVENTS];  /* буфер */
     Event event;            /* прочитанная запись */
-    Event best;             /* запись с максимальным hits */
+    Stats stats = { 0, 0, 0, 0, 0, 0 };    /* счётчики */
     int count = 0;          /* число записей в буфере */
     int i;                  /* номер записи */
-    int result;             /* результат архивации */
     const char *tests[5] = { "10:05 1 70 55", "10:11 2 81 61", "10:18 1 70 55",
                              "10:09 4 90 12", "10:25 3 63 48" };
 
@@ -123,14 +128,10 @@ int main(void) {
         read_event(tests[i], &event);
         add_event(buf, &count, MAX_EVENTS, event);
     }
-    result = archive_buffer(buf, count, ARCHIVE_FILE, FIRST_PERIOD, &best);
-    if (result == FILE_ERROR) {
-        printf("Ошибка записи файла\n");
-    } else {
-        printf("Записано в архив: %d из %d\n", result, count);
-        printf("Максимальный hits: ");
-        printf("%02d:%02d узел %d, hits %d, misses %d\n", best.h, best.m, best.node, best.hits, best.misses);
-    }
+    finish_period(buf, &count, ARCHIVE_FILE, &stats, REASON_END);
+    print_stats(&stats);
+    printf("\n--- Содержимое архива ---\n");
+    print_archive(ARCHIVE_FILE);
     return 0;
 }
 
@@ -358,4 +359,91 @@ int archive_buffer(const Event buf[], int count, const char *pname,
         return FILE_ERROR;
     }
     return unique;
+}
+
+/*
+ * Завершает период накопления: архивирует буфер, выводит отчёт по периоду,
+ * обновляет счётчики и очищает буфер.
+ * buf - буфер, pcount - указатель на число записей, pname - имя архива,
+ * pstats - указатель на счётчики, reason - причина архивации
+ * (REASON_END, REASON_TIME, REASON_FILL или REASON_BOTH).
+ * Алгоритм: archive_buffer, затем обновление счётчиков и вывод отчёта.
+ * Побочные эффекты: вывод на экран, запись файла, *pcount становится 0.
+ * При ошибке записи файла выводит сообщение, буфер не очищается.
+ */
+void finish_period(Event buf[], int *pcount, const char *pname,
+                   Stats *pstats, int reason) {
+    Event best;             /* запись с максимальным hits */
+    int span;               /* разница времени в буфере, мин */
+    int result;             /* число записанных записей */
+
+    span = time_span(buf, *pcount);
+    result = archive_buffer(buf, *pcount, pname, pstats->periods + 1, &best);
+    if (result == FILE_ERROR) {
+        printf("Ошибка: не удалось записать файл %s\n", pname);
+        return;
+    }
+    if (result == 0) {
+        return;
+    }
+
+    pstats->before += *pcount;
+    pstats->duplicates += *pcount - result;
+    pstats->written += result;
+    pstats->periods++;
+
+    printf("\nПериод %d закрыт: ", pstats->periods);
+    if (reason == REASON_TIME) {
+        printf("прошло %d мин (Δt = %d мин)\n", ARCHIVE_MINUTES, span);
+    } else if (reason == REASON_FILL) {
+        printf("буфер заполнен на %d%% (Δt = %d мин)\n", FILL_PERCENT, span);
+    } else if (reason == REASON_BOTH) {
+        printf("сработали оба условия (Δt = %d мин)\n", span);
+    } else {
+        printf("сообщения закончились (Δt = %d мин)\n", span);
+    }
+    printf("  Записей в буфере:     %d\n", *pcount);
+    printf("  Удалено дубликатов:   %d\n", *pcount - result);
+    printf("  Записано в архив:     %d\n", result);
+    printf("  Максимальный hits:    %02d:%02d узел %d, hits %d, misses %d\n",
+           best.h, best.m, best.node, best.hits, best.misses);
+
+    *pcount = 0;            /* буфер очищается логически */
+}
+
+/*
+ * Выводит на экран итоговые счётчики обработки.
+ * pstats - указатель на счётчики.
+ */
+void print_stats(const Stats *pstats) {
+    printf("\n----- Итог обработки -----\n");
+    printf("Получено сообщений:          %d\n", pstats->received);
+    printf("Некорректных сообщений:      %d\n", pstats->invalid);
+    printf("Записей до фильтрации:       %d\n", pstats->before);
+    printf("Отброшено как дубликаты:     %d\n", pstats->duplicates);
+    printf("Записано в архив:            %d\n", pstats->written);
+    printf("Архивных периодов:           %d\n", pstats->periods);
+}
+
+/*
+ * Выводит архивный файл на экран.
+ * pname - имя архивного файла.
+ * Алгоритм: файл читается построчно, строки выводятся и считаются.
+ * Возвращает число выведенных строк или FILE_ERROR, если файла нет.
+ */
+int print_archive(const char *pname) {
+    FILE *pfile;            /* архивный файл */
+    char line[LINE_LEN];    /* прочитанная строка */
+    int n = 0;              /* число выведенных строк */
+
+    pfile = fopen(pname, "r");
+    if (pfile == NULL) {
+        return FILE_ERROR;
+    }
+    while (fgets(line, LINE_LEN, pfile) != NULL) {
+        printf("%s", line);
+        n++;
+    }
+    fclose(pfile);
+    return n;
 }
