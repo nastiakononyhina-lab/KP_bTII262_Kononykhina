@@ -104,34 +104,82 @@ void finish_period(Event buf[], int *pcount, const char *pname,
 void print_stats(const Stats *pstats);
 /* Вывод архивного файла, возвращает число строк (FILE_ERROR, если файла нет) */
 int print_archive(const char *pname);
+/* Чтение потока сообщений и архивация по регламенту, возвращает счётчики */
+Stats process_stream(FILE *pinput, const char *parchive);
 
 /* ===== Главная функция ===== */
 
 
 /*
- * Проверочная главная функция этапа (в конце проекта будет заменена на меню).
+ * Главная функция: выводит приветствие и меню, вызывает обработку сообщений
+ * и вывод архива. Работает, пока не выбран пункт «Выход».
+ * Алгоритм: цикл «меню - ввод пункта - действие» до пункта MENU_EXIT.
+ * Побочные эффекты: вывод на экран, работа с файлами.
  */
 int main(void) {
-    Event buf[MAX_EVENTS];  /* буфер */
-    Event event;            /* прочитанная запись */
-    Stats stats = { 0, 0, 0, 0, 0, 0 };    /* счётчики */
-    int count = 0;          /* число записей в буфере */
-    int i;                  /* номер записи */
-    const char *tests[5] = { "10:05 1 70 55", "10:11 2 81 61", "10:18 1 70 55",
-                             "10:09 4 90 12", "10:25 3 63 48" };
+    int choice = MENU_NONE; /* выбранный пункт меню */
+    int lines;              /* число строк архива, выведенных на экран */
+    char line[LINE_LEN];    /* введённая строка */
+    FILE *pinput;           /* входной файл сообщений */
+    Stats stats;            /* счётчики обработки */
 
 #ifdef _WIN32
     system("chcp 65001 > nul");     /* русский текст в консоли Windows (UTF-8) */
 #endif
+    printf("Программа формирует архив событий кэш-сервера (вариант 29).\n");
+    printf("Сообщения вида «10:05 1 70 55» накапливаются в буфере и по\n");
+    printf("регламенту (60 минут или 90 %% буфера) записываются в архив:\n");
+    printf("без дубликатов и по возрастанию времени.\n");
 
-    for (i = 0; i < 5; i++) {
-        read_event(tests[i], &event);
-        add_event(buf, &count, MAX_EVENTS, event);
-    }
-    finish_period(buf, &count, ARCHIVE_FILE, &stats, REASON_END);
-    print_stats(&stats);
-    printf("\n--- Содержимое архива ---\n");
-    print_archive(ARCHIVE_FILE);
+    do {
+        printf("\n===== Меню =====\n");
+        printf("%d - Обработать сообщения из файла %s\n", MENU_FILE, INPUT_FILE);
+        printf("%d - Ввести сообщения с клавиатуры (конец ввода - строка %s)\n",
+               MENU_KEYBOARD, END_WORD);
+        printf("%d - Показать содержимое архива\n", MENU_ARCHIVE);
+        printf("%d - Выход\n", MENU_EXIT);
+        printf("Ваш выбор: ");
+        if (fgets(line, LINE_LEN, stdin) == NULL) {
+            break;
+        }
+        if (sscanf(line, "%d", &choice) != 1) {
+            choice = MENU_NONE;
+        }
+
+        switch (choice) {
+        case MENU_FILE:         /* сообщения из файла events.txt */
+            pinput = fopen(INPUT_FILE, "r");
+            if (pinput == NULL) {
+                printf("Ошибка: файл %s не найден\n", INPUT_FILE);
+            } else {
+                stats = process_stream(pinput, ARCHIVE_FILE);
+                fclose(pinput);
+                print_stats(&stats);
+            }
+            break;
+        case MENU_KEYBOARD:     /* сообщения с клавиатуры */
+            printf("Вводите сообщения вида 10:05 1 70 55, в конце введите %s\n",
+                   END_WORD);
+            stats = process_stream(stdin, ARCHIVE_FILE);
+            print_stats(&stats);
+            break;
+        case MENU_ARCHIVE:      /* просмотр архива */
+            lines = print_archive(ARCHIVE_FILE);
+            if (lines == FILE_ERROR) {
+                printf("Архив ещё не создан\n");
+            } else if (lines == 0) {
+                printf("Архив пуст\n");
+            }
+            break;
+        case MENU_EXIT:         /* завершение работы */
+            printf("Работа программы завершена\n");
+            break;
+        default:
+            printf("Такого пункта меню нет\n");
+            break;
+        }
+    } while (choice != MENU_EXIT);
+
     return 0;
 }
 
@@ -446,4 +494,52 @@ int print_archive(const char *pname) {
     }
     fclose(pfile);
     return n;
+}
+
+/*
+ * Читает сообщения из файла или с клавиатуры, накапливает буфер и архивирует
+ * его по регламенту. Чтение заканчивается в конце файла или на строке «end».
+ * pinput - поток ввода (файл или stdin), parchive - имя архивного файла.
+ * Алгоритм: строка читается и разбирается; верная запись добавляется в буфер
+ * (если буфер полон, период закрывается); после каждой записи проверяется
+ * регламент. Остаток буфера в конце потока тоже архивируется.
+ * Возвращает счётчики обработки.
+ * Побочные эффекты: вывод на экран, запись архивного файла.
+ */
+Stats process_stream(FILE *pinput, const char *parchive) {
+    Stats stats = { 0, 0, 0, 0, 0, 0 }; /* счётчики */
+    Event buffer[MAX_EVENTS];           /* оперативный буфер */
+    Event event;                        /* прочитанная запись */
+    int count = 0;                      /* число записей в буфере */
+    int reason;                         /* результат проверки регламента */
+    char line[LINE_LEN];                /* прочитанная строка */
+
+    while (fgets(line, LINE_LEN, pinput) != NULL) {
+        if (strncmp(line, END_WORD, strlen(END_WORD)) == 0) {
+            break;
+        }
+        if (line[0] == '\n' || line[0] == '\r') {
+            continue;                   /* пустая строка */
+        }
+
+        stats.received++;
+        if (!read_event(line, &event)) {
+            stats.invalid++;
+            printf("Сообщение %d пропущено: неверный формат\n", stats.received);
+            continue;
+        }
+        if (!add_event(buffer, &count, MAX_EVENTS, event)) {
+            finish_period(buffer, &count, parchive, &stats, REASON_FILL);
+            add_event(buffer, &count, MAX_EVENTS, event);
+        }
+        reason = should_archive(buffer, count);
+        if (reason != REASON_NONE) {
+            finish_period(buffer, &count, parchive, &stats, reason);
+        }
+    }
+
+    if (count > 0) {                    /* остаток буфера в конце потока */
+        finish_period(buffer, &count, parchive, &stats, REASON_END);
+    }
+    return stats;
 }
