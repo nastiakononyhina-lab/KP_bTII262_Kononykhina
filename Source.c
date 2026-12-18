@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <locale.h>
 
 /* Параметры программы */
 #define MAX_EVENTS      10          /* размер оперативного буфера */
@@ -117,6 +118,7 @@ Stats process_stream(FILE *pinput, const char *parchive);
  * Побочные эффекты: вывод на экран, работа с файлами.
  */
 int main(void) {
+    setlocale(LC_ALL,".UTF8");
     int choice = MENU_NONE; /* выбранный пункт меню */
     int lines;              /* число строк архива, выведенных на экран */
     char line[LINE_LEN];    /* введённая строка */
